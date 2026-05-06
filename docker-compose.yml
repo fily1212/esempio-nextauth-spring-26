@@ -1,0 +1,101 @@
+# DevNotes — Stack docker-compose
+#
+# PERCHÉ una rete dedicata "devnotes-net":
+# Le tre service (postgres, backend, frontend) comunicano tra loro tramite
+# DNS interno di Docker (es. "postgres", "backend") e NON sono raggiungibili
+# da reti di altri progetti, riducendo la superficie d'attacco.
+#
+# PERCHÉ esponiamo solo le porte strettamente necessarie:
+# - 5432 di Postgres è esposto SOLO per debug locale (psql/DBeaver). In
+#   produzione andrebbe rimosso: il DB deve essere accessibile esclusivamente
+#   alla rete interna del cluster.
+# - 8080 (backend) è esposto a fini didattici per testare le API con Postman.
+# - 3000 (frontend) è la porta dell'app rivolta all'utente finale.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: devnotes-postgres
+    restart: unless-stopped
+    environment:
+      # In un ambiente reale queste variabili andrebbero lette da un secret
+      # manager (es. Vault, AWS Secrets Manager). Qui sono in chiaro per
+      # finalità didattiche.
+      POSTGRES_DB: devnotes
+      POSTGRES_USER: devnotes
+      POSTGRES_PASSWORD: devnotes_pwd
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      # init.sql viene eseguito SOLO al primo avvio (volume vuoto). Per
+      # rieseguirlo: `docker compose down -v` per rimuovere il volume.
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      # Il backend dipende dal DB pronto: senza healthcheck, Spring si
+      # avvierebbe prima che Postgres accetti connessioni e crasherebbe.
+      test: ["CMD-SHELL", "pg_isready -U devnotes -d devnotes"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - devnotes-net
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: devnotes-backend
+    restart: unless-stopped
+    environment:
+      # Passare la connessione DB tramite env var, mai hardcoded nel JAR:
+      # consente di promuovere lo stesso artefatto attraverso ambienti diversi
+      # (dev/stage/prod) senza ricompilarlo.
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/devnotes
+      SPRING_DATASOURCE_USERNAME: devnotes
+      SPRING_DATASOURCE_PASSWORD: devnotes_pwd
+      # Il segreto JWT DEVE provenire dall'esterno: hardcodarlo nel codice
+      # significherebbe leakarlo nel repository git. In produzione: secret
+      # manager + rotazione periodica.
+      APP_JWT_SECRET: "change-me-in-production-this-must-be-at-least-256-bits-long-secret-key"
+      APP_JWT_EXPIRATION_MS: "3600000" # 1 ora
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - devnotes-net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        # NEXT_PUBLIC_* sono inlined a build-time da Next.js. Le altre
+        # variabili sono lette a runtime nel container.
+        NEXT_PUBLIC_API_URL: http://localhost:8080
+    container_name: devnotes-frontend
+    restart: unless-stopped
+    environment:
+      # AUTH_SECRET firma il cookie di sessione di Auth.js. Generare con:
+      # `openssl rand -base64 32`. NON riutilizzare lo stesso valore di JWT_SECRET.
+      AUTH_SECRET: "change-me-this-is-the-nextauth-cookie-signing-secret-32b"
+      AUTH_TRUST_HOST: "true"
+      # Server-side: il frontend dentro la rete Docker chiama il backend via
+      # hostname interno. Browser-side useremo NEXT_PUBLIC_API_URL.
+      BACKEND_INTERNAL_URL: http://backend:8080
+      NEXTAUTH_URL: http://localhost:3000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    networks:
+      - devnotes-net
+
+networks:
+  devnotes-net:
+    driver: bridge
+
+volumes:
+  postgres_data:

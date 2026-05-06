@@ -1,0 +1,58 @@
+# Configurazione Spring Boot
+#
+# PERCHÉ leggere quasi tutto da env var con default sani:
+# Il "12-factor app" raccomanda di tenere la configurazione nell'environment.
+# Lo stesso JAR può girare in dev (default qui sotto) e in prod (override
+# via env var) senza rebuild.
+
+spring:
+  application:
+    name: devnotes-backend
+
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/devnotes}
+    username: ${SPRING_DATASOURCE_USERNAME:devnotes}
+    password: ${SPRING_DATASOURCE_PASSWORD:devnotes_pwd}
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    hibernate:
+      # 'validate' invece di 'update': lo schema lo gestisce init.sql.
+      # Hibernate verifica solo che le entity matchino il DB, prevenendo
+      # drift silenziosi schema-vs-codice. In produzione si userebbe
+      # Flyway/Liquibase; qui SQL puro per finalità didattiche.
+      ddl-auto: validate
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        format_sql: true
+    open-in-view: false # PERCHÉ: OSIV mantiene la sessione DB aperta
+                       # per tutta la richiesta HTTP. Anti-pattern in
+                       # API REST: nasconde N+1 e occupa connessioni.
+
+server:
+  port: 8080
+  error:
+    include-message: always
+    include-binding-errors: always
+
+# Property custom dell'applicazione
+app:
+  jwt:
+    # Stringa lunga (>= 256 bit) usata per firmare HS256. In produzione
+    # iniettata dal secret manager.
+    secret: ${APP_JWT_SECRET:dev-secret-please-override-in-prod-this-must-be-long-enough-for-hs256}
+    # Default 1h. Token brevi mitigano il rischio in caso di compromissione;
+    # la UX si compensa con refresh token (non implementato qui per brevità).
+    expiration-ms: ${APP_JWT_EXPIRATION_MS:3600000}
+    issuer: devnotes-backend
+
+  cors:
+    # Origin del frontend autorizzato a fare richieste cross-origin.
+    # Mai usare "*" con credentials/cookie: aprirebbe a CSRF cross-site.
+    allowed-origins: ${APP_CORS_ALLOWED_ORIGINS:http://localhost:3000}
+
+logging:
+  level:
+    org.springframework.security: INFO
+    com.devnotes: DEBUG
